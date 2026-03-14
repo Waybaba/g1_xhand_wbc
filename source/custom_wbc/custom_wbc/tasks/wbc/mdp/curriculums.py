@@ -20,6 +20,27 @@ if TYPE_CHECKING:
 _LAST_PRINTED_RATIO: float = -1.0
 
 
+def _get_logged_reward(env: ManagerBasedRLEnv, reward_term_name: str) -> float:
+    """Read the mean episode reward from extras log.
+
+    IsaacLab's RewardManager zeros ``_episode_sums`` before the
+    CurriculumManager runs, so reading sums directly always returns 0.
+    The extras log is populated *before* zeroing and already normalized
+    by ``max_episode_length_s`` (which cancels the per-step ``dt``
+    factor), giving a value in [0, weight] that matches OpenHomie's
+    ``episode_sum / max_episode_length`` convention.
+
+    Args:
+        env: The RL environment instance.
+        reward_term_name: Name of the reward term to read.
+
+    Returns:
+        float: Mean episode reward, normalized to [0, weight].
+    """
+    log_key = f"Episode_Reward/{reward_term_name}"
+    return env.extras.get("log", {}).get(log_key, 0.0)
+
+
 def arm_cmd_levels(
     env: ManagerBasedRLEnv,
     env_ids: Sequence[int],
@@ -45,17 +66,11 @@ def arm_cmd_levels(
     command_term = env.command_manager.get_term("body_targets")
 
     reward_cfg = env.reward_manager.get_term_cfg(reward_term_name)
-    # Reason: normalize by max_episode_length (steps), matching OpenHomie's
-    # curriculum check: episode_sum / max_episode_length > 0.8 * weight.
-    reward = (
-        torch.mean(
-            env.reward_manager._episode_sums[reward_term_name][env_ids]
-        )
-        / env.max_episode_length
-    )
+    reward = _get_logged_reward(env, reward_term_name)
+    threshold = reward_cfg.weight * 0.8
 
     if env.common_step_counter % env.max_episode_length == 0:
-        if reward > reward_cfg.weight * 0.8:
+        if reward > threshold:
             command_term._curriculum_ratio = min(
                 command_term._curriculum_ratio + step_size, 1.0
             )
@@ -67,7 +82,7 @@ def arm_cmd_levels(
         print(
             f"[Curriculum] arm_cmd_levels={ratio:.3f}"
             f"  reward={reward:.4f}"
-            f"  threshold={reward_cfg.weight * 0.8:.4f}"
+            f"  threshold={threshold:.4f}"
         )
 
     return torch.tensor(ratio, device=env.device)
@@ -96,15 +111,11 @@ def lin_vel_cmd_levels(
     limit_ranges = command_term.cfg.limit_ranges
 
     reward_term = env.reward_manager.get_term_cfg(reward_term_name)
-    reward = (
-        torch.mean(
-            env.reward_manager._episode_sums[reward_term_name][env_ids]
-        )
-        / env.max_episode_length
-    )
+    reward = _get_logged_reward(env, reward_term_name)
+    threshold = reward_term.weight * 0.8
 
     if env.common_step_counter % env.max_episode_length == 0:
-        if reward > reward_term.weight * 0.8:
+        if reward > threshold:
             delta_command = torch.tensor([-0.1, 0.1], device=env.device)
             ranges.lin_vel_x = torch.clamp(
                 torch.tensor(ranges.lin_vel_x, device=env.device)
