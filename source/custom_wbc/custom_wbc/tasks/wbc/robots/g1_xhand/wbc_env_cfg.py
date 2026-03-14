@@ -510,17 +510,17 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         # Commands: velocity + body pose with mode-switching
         # =============================================================
 
-        # Velocity command (50% standing envs for mode-switching)
+        # Velocity command (start 80% walking; curriculum ramps standing ratio)
         self.commands.base_velocity = mdp.UniformLevelVelocityCommandCfg(
             asset_name="robot",
             resampling_time_range=(10.0, 10.0),
             heading_command=False,
             debug_vis=True,
-            rel_standing_envs=0.5,
+            rel_standing_envs=0.2,
             ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-                lin_vel_x=(0.0, 0.3),
+                lin_vel_x=(0.0, 0.5),
                 lin_vel_y=(-0.1, 0.1),
-                ang_vel_z=(-0.3, 0.3),
+                ang_vel_z=(-0.5, 0.5),
             ),
             limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
                 lin_vel_x=(-0.5, 1.5),
@@ -550,7 +550,11 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.curriculum.terrain_levels = None
         self.curriculum.arm_cmd_levels = CurrTerm(
             func=mdp.arm_cmd_levels,
-            params={"step_size": 0.002, "min_mean_ep_buf": 400.0},
+            params={
+                "step_size": 0.05,
+                "reward_term_name": "track_lin_vel_xy",
+                "standing_range": (0.2, 0.5),
+            },
         )
         self.curriculum.lin_vel_cmd_levels = CurrTerm(
             func=mdp.lin_vel_cmd_levels,
