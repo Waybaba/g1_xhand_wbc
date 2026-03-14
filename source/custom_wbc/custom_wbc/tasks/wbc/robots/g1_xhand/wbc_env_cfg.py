@@ -14,11 +14,12 @@ Observation layout (111 dims):
 Critic obs: above + base_lin_vel(3) = 114.
 
 Reward structure aligned with OpenHomie: high tracking weights, low
-stability penalties, no alive reward.  Standing/walking differentiation
+stability penalties, small alive reward.  Standing/walking differentiation
 via gated feet_contact, base_xy_vel, and gait rewards only.
 
-Single curriculum: arm_cmd_levels gates arm perturbation on velocity
-tracking quality.  No velocity curriculum -- full range from start.
+Two curricula: lin_vel_cmd_levels widens linear velocity range as
+tracking improves; arm_cmd_levels gates arm perturbation on velocity
+tracking quality.  Angular velocity at full range from start.
 """
 
 import math
@@ -162,7 +163,7 @@ class WBCActionsCfg(BaseActionsCfg):
 class WBCRewards(RewardsCfg):
     """OpenHomie-aligned rewards: body pose tracking + locomotion.
 
-    High tracking weights, low stability penalties, no alive reward.
+    High tracking weights, low stability penalties, small alive reward.
     Gating is minimal: ``base_xy_vel`` and ``feet_contact`` are
     standing-only; ``gait`` is walking-only.
     """
@@ -189,6 +190,9 @@ class WBCRewards(RewardsCfg):
             "std": 0.5,
         },
     )
+
+    # -- alive (matching locomotion env) --
+    alive = RewTerm(func=mdp.is_alive, weight=0.15)
 
     # -- base stability (OpenHomie-aligned, ungated) --
     upright = RewTerm(func=mdp.upward, weight=-1.5)
@@ -352,7 +356,8 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
 
     Flat ground, dark sky.  OpenHomie-aligned reward weights.
     Body pose command with arm/waist_yaw curriculum gated on
-    velocity tracking.  No velocity curriculum -- full range from start.
+    velocity tracking.  Linear velocity curriculum widens range as
+    tracking improves; angular velocity at full range from start.
     50/50 standing/walking ratio.  Mode-switching freezes body commands
     during walking.
     """
@@ -511,7 +516,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         # Commands: velocity + body pose with mode-switching
         # =============================================================
 
-        # Velocity command (50/50 standing/walking, full range, no curriculum)
+        # Velocity command (50/50 standing/walking, lin_vel curriculum)
         self.commands.base_velocity = mdp.UniformLevelVelocityCommandCfg(
             asset_name="robot",
             resampling_time_range=(4.0, 4.0),
@@ -519,8 +524,8 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             debug_vis=True,
             rel_standing_envs=0.5,
             ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-                lin_vel_x=(-0.8, 1.2),
-                lin_vel_y=(-0.5, 0.5),
+                lin_vel_x=(0.0, 0.5),
+                lin_vel_y=(-0.1, 0.1),
                 ang_vel_z=(-0.8, 0.8),
             ),
             limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
@@ -546,7 +551,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         )
 
         # =============================================================
-        # Curriculum: arm perturbation only (no velocity curriculum)
+        # Curriculum: arm perturbation + linear velocity expansion
         # =============================================================
         self.curriculum.terrain_levels = None
         self.curriculum.arm_cmd_levels = CurrTerm(
@@ -556,7 +561,9 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
                 "reward_term_name": "track_lin_vel_xy",
             },
         )
-        self.curriculum.lin_vel_cmd_levels = None
+        self.curriculum.lin_vel_cmd_levels = CurrTerm(
+            func=mdp.lin_vel_cmd_levels,
+        )
         self.curriculum.ang_vel_cmd_levels = None
 
         # =============================================================
