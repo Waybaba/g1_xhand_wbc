@@ -1,4 +1,4 @@
-"""Package containing task implementations for standby controller environments."""
+"""Package containing task implementations for WBC controller environments."""
 
 from isaaclab_tasks.utils import import_packages
 

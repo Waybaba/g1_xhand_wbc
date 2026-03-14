@@ -64,8 +64,8 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 # Import extensions to set up environment tasks
-import custom_standby.tasks  # noqa: F401
-from custom_standby.utils.my_on_policy_runner import MyOnPolicyRunner as OnPolicyRunner
+import custom_wbc.tasks  # noqa: F401
+from custom_wbc.utils.my_on_policy_runner import MyOnPolicyRunner as OnPolicyRunner
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True

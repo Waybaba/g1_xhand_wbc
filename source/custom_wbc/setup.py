@@ -1,4 +1,4 @@
-"""Installation script for the custom standby package."""
+"""Installation script for the custom WBC package."""
 
 import os
 import toml
@@ -19,7 +19,7 @@ INSTALL_REQUIRES = [
 
 # Installation operation
 setup(
-    name="custom_standby",
+    name="custom_wbc",
     packages=find_packages(),
     author=EXTENSION_TOML_DATA["package"]["author"],
     maintainer=EXTENSION_TOML_DATA["package"]["maintainer"],

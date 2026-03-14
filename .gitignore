@@ -43,8 +43,8 @@ _build
 *.mp4
 
 **/assets/
-!source/custom_standby/custom_standby/assets/
-!source/custom_standby/custom_standby/assets/**
+!source/custom_wbc/custom_wbc/assets/
+!source/custom_wbc/custom_wbc/assets/**
 artifacts/
 
 # Isaac Sim cache

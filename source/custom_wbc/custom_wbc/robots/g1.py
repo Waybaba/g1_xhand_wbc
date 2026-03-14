@@ -2,7 +2,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
-from custom_standby.assets import resolve_g1_urdf_asset_path, resolve_g1_usd_asset_path
+from custom_wbc.assets import resolve_g1_urdf_asset_path, resolve_g1_usd_asset_path
 
 ARMATURE_5020 = 0.003609725
 ARMATURE_7520_14 = 0.010177520
@@ -68,7 +68,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
             ".*_hip_pitch_joint": -0.312,
             ".*_knee_joint": 0.669,
             ".*_ankle_pitch_joint": -0.363,
-            ".*_elbow_joint": 1.28,
+            ".*_elbow_joint": 0.6,
             "left_shoulder_roll_joint": 0.2,
             "left_shoulder_pitch_joint": 0.2,
             "right_shoulder_roll_joint": -0.2,

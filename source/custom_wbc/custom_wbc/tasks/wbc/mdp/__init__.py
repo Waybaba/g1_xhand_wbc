@@ -1,4 +1,4 @@
-"""MDP terms for the custom standby task."""
+"""MDP terms for the unified WBC task."""
 
 from isaaclab.envs.mdp import *  # noqa: F401, F403
 

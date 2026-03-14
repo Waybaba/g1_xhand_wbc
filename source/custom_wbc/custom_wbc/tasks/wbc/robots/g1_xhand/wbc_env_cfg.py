@@ -1,15 +1,25 @@
-"""G1 XHand standby controller environment configuration.
+"""Unified WBC environment configuration (merged standby + locomotion).
 
-Trains a 29-DOF policy to maintain an upright standing pose while
-tracking arbitrary body joint position commands (FK mode).  Key
-differences from the locomotion environment:
+Trains a 29-DOF policy that can:
+1. Track arbitrary arm (14) + waist_yaw (1) joint pose commands while
+   standing -- with OpenHomie exponential curriculum.
+2. Track velocity commands (vx, vy, wz) with bipedal gait when walking.
+3. Mode-switch: when velocity > 0.1, body pose resampling freezes and
+   the policy holds its last commanded arm/waist_yaw pose while walking.
 
-1. No velocity commands or locomotion rewards.
-2. Flat ground with dark sky — no terrain generator.
-3. Body pose command replaces velocity + arm target commands.
-4. Rewards focus on pose tracking, upright stability, and stillness.
-5. XHand mass randomization for payload adaptation.
+Observation layout (111 dims):
+  base_ang_vel(3) + projected_gravity(3) + velocity_commands(3)
+  + body_pose_commands(15) + joint_pos(29) + joint_vel(29)
+  + actions(29) = 111.
+Critic obs: above + base_lin_vel(3) = 114.
+
+Three independent curricula:
+  1. arm_cmd_levels: ramps arm + waist_yaw offset range (episode survival).
+  2. lin_vel_cmd_levels: expands linear velocity range (tracking reward).
+  3. ang_vel_cmd_levels: expands angular velocity range (tracking reward).
 """
+
+import math
 
 import isaaclab.sim as sim_utils
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
@@ -22,14 +32,14 @@ from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.utils import configclass
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
-from custom_standby.tasks.standby import mdp
+from custom_wbc.tasks.wbc import mdp
 from isaaclab_tasks.manager_based.locomotion.velocity.velocity_env_cfg import (
     ActionsCfg as BaseActionsCfg,
     LocomotionVelocityRoughEnvCfg,
     ObservationsCfg as BaseObservationsCfg,
     RewardsCfg,
 )
-from custom_standby.robots.g1 import G1_CYLINDER_CFG, G1_BODY_ACTION_SCALE
+from custom_wbc.robots.g1 import G1_CYLINDER_CFG, G1_BODY_ACTION_SCALE
 
 # All 29 G1 body joints (legs + waist + arms, no hands)
 G1_BODY_JOINT_NAMES = [
@@ -43,16 +53,16 @@ G1_BODY_JOINT_NAMES = [
 
 
 @configclass
-class G1StandbyObservationsCfg(BaseObservationsCfg):
-    """Standby observations — no velocity commands, body pose targets instead.
+class WBCObservationsCfg(BaseObservationsCfg):
+    """Unified WBC observations -- velocity commands + body pose commands.
 
-    Policy obs: 3+3+29+29+29+29 = 122 dims.
-    Critic obs: above + 3 (base_lin_vel) = 125 dims.
+    Policy obs: 3+3+3+15+29+29+29 = 111 dims.
+    Critic obs: above + 3 (base_lin_vel) = 114 dims.
     """
 
     @configclass
-    class StandbyPolicyCfg(ObsGroup):
-        """Policy observations: IMU + body pose commands + 29 joint encoders."""
+    class WBCPolicyCfg(ObsGroup):
+        """Policy observations for the unified WBC controller."""
 
         base_ang_vel = ObsTerm(
             func=mdp.base_ang_vel,
@@ -61,6 +71,10 @@ class G1StandbyObservationsCfg(BaseObservationsCfg):
         projected_gravity = ObsTerm(
             func=mdp.projected_gravity,
             noise=Unoise(n_min=-0.05, n_max=0.05),
+        )
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
         )
         body_pose_commands = ObsTerm(
             func=mdp.generated_commands,
@@ -91,12 +105,16 @@ class G1StandbyObservationsCfg(BaseObservationsCfg):
             self.concatenate_terms = True
 
     @configclass
-    class StandbyCriticCfg(ObsGroup):
+    class WBCCriticCfg(ObsGroup):
         """Critic observations: includes base_lin_vel as privileged info."""
 
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
         projected_gravity = ObsTerm(func=mdp.projected_gravity)
+        velocity_commands = ObsTerm(
+            func=mdp.generated_commands,
+            params={"command_name": "base_velocity"},
+        )
         body_pose_commands = ObsTerm(
             func=mdp.generated_commands,
             params={"command_name": "body_targets"},
@@ -122,12 +140,12 @@ class G1StandbyObservationsCfg(BaseObservationsCfg):
         def __post_init__(self):
             self.concatenate_terms = True
 
-    policy: StandbyPolicyCfg = StandbyPolicyCfg()
-    critic: StandbyCriticCfg = StandbyCriticCfg()
+    policy: WBCPolicyCfg = WBCPolicyCfg()
+    critic: WBCCriticCfg = WBCCriticCfg()
 
 
 @configclass
-class StandbyActionsCfg(BaseActionsCfg):
+class WBCActionsCfg(BaseActionsCfg):
     """Full 29-DOF G1 body (legs + waist + arms, no hands)."""
 
     joint_pos = mdp.JointPositionActionCfg(
@@ -139,20 +157,19 @@ class StandbyActionsCfg(BaseActionsCfg):
 
 
 @configclass
-class G1StandbyRewards(RewardsCfg):
-    """Standby reward set — no locomotion, focused on pose tracking.
+class WBCRewards(RewardsCfg):
+    """Merged reward set -- body pose tracking + locomotion.
 
-    Key rewards:
-    - joint_target_tracking: L1 error against commanded body pose
-    - upright: penalize tilt from vertical
-    - base_stillness: penalize lateral base movement
-    - feet_contact: reward both feet on ground
+    Body tracking (L1 + tanh) is always active.
+    Velocity tracking and gait are always active (but velocity commands
+    are zero for standing envs, so the reward naturally evaluates to 1.0).
+    ``base_xy_vel`` penalty only fires when velocity command < 0.1.
     """
 
-    # -- task: body pose tracking --
+    # -- task: body pose tracking (L1 penalty + tanh bonus) --
     joint_target_tracking = RewTerm(
         func=mdp.body_target_tracking,
-        weight=-1.0,
+        weight=-2.0,
         params={
             "command_name": "body_targets",
             "asset_cfg": SceneEntityCfg(
@@ -160,10 +177,21 @@ class G1StandbyRewards(RewardsCfg):
             ),
         },
     )
+    joint_target_tracking_fine = RewTerm(
+        func=mdp.body_target_tracking_tanh,
+        weight=1.0,
+        params={
+            "command_name": "body_targets",
+            "asset_cfg": SceneEntityCfg(
+                "robot", joint_names=G1_BODY_JOINT_NAMES,
+            ),
+            "std": 0.5,
+        },
+    )
 
-    alive = RewTerm(func=mdp.is_alive, weight=0.15)
+    alive = RewTerm(func=mdp.is_alive, weight=2.0)
 
-    # -- base stability --
+    # -- base stability penalties --
     upright = RewTerm(func=mdp.upward, weight=-5.0)
     base_height = RewTerm(
         func=mdp.base_height_l2,
@@ -171,8 +199,69 @@ class G1StandbyRewards(RewardsCfg):
         params={"target_height": 0.78},
     )
     base_lin_vel_z = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
-    base_xy_vel = RewTerm(func=mdp.base_xy_vel_penalty, weight=-2.0)
+    base_xy_vel = RewTerm(
+        func=mdp.base_xy_vel_penalty,
+        weight=-2.0,
+        params={"command_name": "base_velocity"},
+    )
     base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.5)
+
+    # -- velocity tracking (from locomotion) --
+    track_lin_vel_xy = RewTerm(
+        func=mdp.track_lin_vel_xy_yaw_frame_exp,
+        weight=1.0,
+        params={
+            "std": math.sqrt(0.25),
+            "command_name": "base_velocity",
+        },
+    )
+    track_ang_vel_z = RewTerm(
+        func=mdp.track_ang_vel_z_world_exp,
+        weight=0.5,
+        params={
+            "std": math.sqrt(0.25),
+            "command_name": "base_velocity",
+        },
+    )
+
+    # -- gait (from locomotion, gated on velocity > 0.1) --
+    gait = RewTerm(
+        func=mdp.feet_gait,
+        weight=0.5,
+        params={
+            "period": 0.8,
+            "offset": [0.0, 0.5],
+            "threshold": 0.55,
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg(
+                "contact_forces", body_names=".*ankle_roll.*"
+            ),
+        },
+    )
+    feet_slide_penalty = RewTerm(
+        func=mdp.feet_slide,
+        weight=-0.2,
+        params={
+            "asset_cfg": SceneEntityCfg(
+                "robot", body_names=".*ankle_roll.*"
+            ),
+            "sensor_cfg": SceneEntityCfg(
+                "contact_forces", body_names=".*ankle_roll.*"
+            ),
+        },
+    )
+    feet_clearance = RewTerm(
+        func=mdp.foot_clearance_reward,
+        weight=1.0,
+        params={
+            "std": 0.05,
+            "tanh_mult": 2.0,
+            "target_height": 0.1,
+            "asset_cfg": SceneEntityCfg(
+                "robot", body_names=".*ankle_roll.*"
+            ),
+        },
+    )
 
     # -- joint regularization --
     joint_vel = RewTerm(
@@ -223,11 +312,12 @@ class G1StandbyRewards(RewardsCfg):
     # -- feet --
     feet_contact = RewTerm(
         func=mdp.feet_contact_reward,
-        weight=0.5,
+        weight=2.0,
         params={
             "sensor_cfg": SceneEntityCfg(
                 "contact_forces", body_names=".*ankle_roll.*"
             ),
+            "command_name": "base_velocity",
         },
     )
 
@@ -258,16 +348,17 @@ class G1StandbyRewards(RewardsCfg):
 
 
 @configclass
-class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
-    """G1 XHand standby controller environment.
+class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
+    """Unified WBC environment: standby + locomotion merged.
 
-    Flat ground, dark sky, no locomotion rewards.  Body pose command
-    with OpenHomie arm curriculum.  XHand mass randomization.
+    Flat ground, dark sky.  Body pose command with arm/waist_yaw
+    curriculum + velocity command with velocity curriculum.
+    Mode-switching freezes body commands during walking.
     """
 
-    observations: G1StandbyObservationsCfg = G1StandbyObservationsCfg()
-    actions: StandbyActionsCfg = StandbyActionsCfg()
-    rewards: G1StandbyRewards = G1StandbyRewards()
+    observations: WBCObservationsCfg = WBCObservationsCfg()
+    actions: WBCActionsCfg = WBCActionsCfg()
+    rewards: WBCRewards = WBCRewards()
 
     def __post_init__(self):
         """Finalize the environment configuration."""
@@ -279,7 +370,7 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
         )
         self.scene.height_scanner = None
 
-        # Flat ground — no terrain generator
+        # Flat ground -- no terrain generator
         self.scene.terrain.terrain_type = "plane"
         self.scene.terrain.terrain_generator = None
 
@@ -296,9 +387,9 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.sim.physx.gpu_max_rigid_contact_count = 2**24
         self.sim.physx.gpu_max_rigid_patch_count = 2**24
 
-        # =====================================================================
-        # Domain randomization
-        # =====================================================================
+        # =============================================================
+        # Domain randomization (locomotion-strength for walking robustness)
+        # =============================================================
 
         # Friction
         self.events.physics_material = EventTerm(
@@ -323,7 +414,7 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
         )
         self.events.add_base_mass.params["operation"] = "add"
 
-        # XHand mass randomization (-1 to 3 kg on wrist links)
+        # Wrist mass randomization
         self.events.randomize_xhand_mass = EventTerm(
             func=mdp.randomize_rigid_body_mass,
             mode="startup",
@@ -331,8 +422,8 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
                 "asset_cfg": SceneEntityCfg(
                     "robot", body_names=[".*_wrist_yaw_link"]
                 ),
-                "mass_distribution_params": (-1.0, 3.0),
-                "operation": "add",
+                "mass_distribution_params": (0.1, 3.0),
+                "operation": "abs",
                 "recompute_inertia": True,
             },
         )
@@ -366,57 +457,35 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
             },
         )
 
-        # External force/torque on torso
+        # Reason: locomotion-strength external forces for walking robustness.
         self.events.base_external_force_torque.params[
             "asset_cfg"
         ].body_names = ["torso_link"]
         self.events.base_external_force_torque.params["force_range"] = (
+            -10.0,
+            10.0,
+        )
+        self.events.base_external_force_torque.params["torque_range"] = (
             -5.0,
             5.0,
         )
-        self.events.base_external_force_torque.params["torque_range"] = (
-            -3.0,
-            3.0,
-        )
 
-        # Light pushes (standby — less aggressive than locomotion)
-        self.events.push_robot.interval_range_s = (2.0, 5.0)
+        # Reason: aggressive pushes every 1-3s (locomotion-strength).
+        self.events.push_robot.interval_range_s = (1.0, 3.0)
         self.events.push_robot.params["velocity_range"] = {
-            "x": (-0.5, 0.5),
-            "y": (-0.5, 0.5),
-            "z": (-0.2, 0.2),
-            "roll": (-0.3, 0.3),
-            "pitch": (-0.3, 0.3),
-            "yaw": (-0.5, 0.5),
+            "x": (-1.0, 1.0),
+            "y": (-1.0, 1.0),
+            "z": (-0.3, 0.3),
+            "roll": (-0.5, 0.5),
+            "pitch": (-0.5, 0.5),
+            "yaw": (-1.0, 1.0),
         }
 
-        # External force on wrists (payload disturbance, from loco-manipulation)
-        self.events.left_hand_force = EventTerm(
-            func=mdp.apply_external_force_torque,
-            mode="interval",
-            interval_range_s=(5.0, 10.0),
-            params={
-                "asset_cfg": SceneEntityCfg(
-                    "robot", body_names="left_wrist_yaw_link"
-                ),
-                "force_range": (-10.0, 10.0),
-                "torque_range": (-1.0, 1.0),
-            },
-        )
-        self.events.right_hand_force = EventTerm(
-            func=mdp.apply_external_force_torque,
-            mode="interval",
-            interval_range_s=(5.0, 10.0),
-            params={
-                "asset_cfg": SceneEntityCfg(
-                    "robot", body_names="right_wrist_yaw_link"
-                ),
-                "force_range": (-10.0, 10.0),
-                "torque_range": (-1.0, 1.0),
-            },
-        )
+        # Disable wrist forces initially
+        self.events.left_hand_force = None
+        self.events.right_hand_force = None
 
-        # Reset with small perturbations
+        # Reset with perturbations
         self.events.reset_robot_joints.params["position_range"] = (
             0.95,
             1.05,
@@ -428,45 +497,71 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
                 "yaw": (-3.14, 3.14),
             },
             "velocity_range": {
-                "x": (-0.3, 0.3),
-                "y": (-0.2, 0.2),
+                "x": (-0.5, 0.5),
+                "y": (-0.3, 0.3),
                 "z": (-0.1, 0.1),
                 "roll": (-0.1, 0.1),
-                "pitch": (-0.1, 0.1),
-                "yaw": (-0.2, 0.2),
+                "pitch": (-0.15, 0.15),
+                "yaw": (-0.3, 0.3),
             },
         }
 
-        # =====================================================================
-        # Commands: body pose targets (FK mode, no velocity commands)
-        # =====================================================================
-        # Reason: override the inherited base_velocity command with None
-        # to disable it, and set our body pose command instead
-        self.commands.base_velocity = None
+        # =============================================================
+        # Commands: velocity + body pose with mode-switching
+        # =============================================================
+
+        # Velocity command (50% standing envs for mode-switching)
+        self.commands.base_velocity = mdp.UniformLevelVelocityCommandCfg(
+            asset_name="robot",
+            resampling_time_range=(10.0, 10.0),
+            heading_command=False,
+            debug_vis=True,
+            rel_standing_envs=0.5,
+            ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
+                lin_vel_x=(0.0, 0.3),
+                lin_vel_y=(-0.1, 0.1),
+                ang_vel_z=(-0.3, 0.3),
+            ),
+            limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
+                lin_vel_x=(-0.5, 1.5),
+                lin_vel_y=(-0.5, 0.5),
+                ang_vel_z=(-1.5, 1.5),
+            ),
+        )
+
+        # Body pose command (arm + waist_yaw curriculum, freeze during walking)
         self.commands.body_targets = mdp.BodyPoseCommandCfg(
             asset_name="robot",
-            resampling_time_range=(1.0, 1.0),
+            resampling_time_range=(1.0, 3.0),
             joint_names=G1_BODY_JOINT_NAMES,
             leg_offset_range=(-0.05, 0.05),
             waist_offset_range=(-0.2, 0.2),
-            arm_offset_range=(-0.5, 0.5),
+            waist_yaw_offset_range=(-1.0, 1.0),
+            arm_offset_range=(-0.8, 0.8),
             initial_ratio=0.0,
             interpolation_duration=1.0,
+            velocity_command_name="base_velocity",
             debug_vis=True,
         )
 
-        # =====================================================================
-        # Curriculum
-        # =====================================================================
+        # =============================================================
+        # Curriculum: three independent progressions
+        # =============================================================
         self.curriculum.terrain_levels = None
         self.curriculum.arm_cmd_levels = CurrTerm(
             func=mdp.arm_cmd_levels,
-            params={"threshold_ratio": 0.6},
+            params={"step_size": 0.002, "min_mean_ep_buf": 400.0},
+        )
+        self.curriculum.lin_vel_cmd_levels = CurrTerm(
+            func=mdp.lin_vel_cmd_levels,
+        )
+        self.curriculum.ang_vel_cmd_levels = CurrTerm(
+            func=mdp.ang_vel_cmd_levels,
         )
 
-        # =====================================================================
+        # =============================================================
         # Terminations
-        # =====================================================================
+        # =============================================================
         self.terminations.base_contact.params[
             "sensor_cfg"
         ].body_names = "torso_link"
@@ -480,8 +575,8 @@ class G1StandbyEnvCfg(LocomotionVelocityRoughEnvCfg):
 
 
 @configclass
-class G1StandbyEnvCfg_PLAY(G1StandbyEnvCfg):
-    """Play configuration for the G1 standby controller task."""
+class G1WBCEnvCfg_PLAY(G1WBCEnvCfg):
+    """Play configuration for the unified WBC task."""
 
     def __post_init__(self):
         """Reduce scene size and disable most randomization."""
@@ -492,3 +587,9 @@ class G1StandbyEnvCfg_PLAY(G1StandbyEnvCfg):
         self.observations.policy.enable_corruption = False
         self.events.base_external_force_torque = None
         self.events.push_robot = None
+
+        # Full arm range and moderate velocity for play
+        self.commands.body_targets.initial_ratio = 1.0
+        self.commands.base_velocity.ranges.lin_vel_x = (0.0, 1.0)
+        self.commands.base_velocity.ranges.lin_vel_y = (-0.3, 0.3)
+        self.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)

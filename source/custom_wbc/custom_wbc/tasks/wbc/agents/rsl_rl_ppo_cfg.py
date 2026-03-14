@@ -4,12 +4,12 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 
 @configclass
 class G1StandbyPPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    """PPO config for the custom G1 standby controller task."""
+    """PPO config for the unified G1 WBC task."""
 
     num_steps_per_env = 24
     max_iterations = 50000
     save_interval = 100
-    experiment_name = "custom_g1_standby"
+    experiment_name = "custom_g1_wbc"
     empirical_normalization = True
     policy = RslRlPpoActorCriticCfg(
         init_noise_std=1.0,

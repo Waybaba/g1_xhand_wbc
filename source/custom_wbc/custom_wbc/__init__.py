@@ -1,5 +1,5 @@
 """
-Custom standby controller package for G1 XHand.
+Custom WBC controller package for G1 XHand.
 """
 
 # Register Gym environments.

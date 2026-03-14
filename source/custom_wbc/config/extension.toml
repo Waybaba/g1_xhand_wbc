@@ -7,12 +7,12 @@ version = "0.1.0"
 category = "isaaclab"
 readme  = "README.md"
 
-title = "Custom G1 Standby Controller"
+title = "Custom G1 WBC Controller"
 author = "Jeff + Cursor"
 maintainer = "Jeff + Cursor"
-description="Custom Isaac Lab standby controller task for G1 full-body pose tracking with payload adaptation."
+description="Custom Isaac Lab WBC controller task for G1 full-body pose tracking, locomotion, and payload adaptation."
 repository = "local"
-keywords = ["isaaclab", "standby", "g1", "pose-tracking", "payload"]
+keywords = ["isaaclab", "wbc", "g1", "pose-tracking", "locomotion", "payload"]
 
 [dependencies]
 "isaaclab" = {}
@@ -22,6 +22,6 @@ keywords = ["isaaclab", "standby", "g1", "pose-tracking", "payload"]
 "isaaclab_tasks" = {}
 
 [[python.module]]
-name = "custom_standby"
+name = "custom_wbc"
 
 [isaaclab_settings]
