@@ -131,6 +131,88 @@ def upward(
     return torch.square(1 + asset.data.projected_gravity_b[:, 2])
 
 
+# ===================================================================
+# Velocity-gated reward variants (different weights for standing/walking)
+# ===================================================================
+
+
+def is_alive_gated(
+    env: ManagerBasedRLEnv,
+    command_name: str = "base_velocity",
+    mode: str = "standing",
+) -> torch.Tensor:
+    """Alive reward gated on velocity command mode.
+
+    Args:
+        env: The RL environment instance.
+        command_name: Velocity command term name.
+        mode: ``"standing"`` (vel < 0.1) or ``"walking"`` (vel >= 0.1).
+
+    Returns:
+        torch.Tensor: 1.0 for envs matching the mode, 0.0 otherwise.
+    """
+    cmd_norm = torch.norm(
+        env.command_manager.get_command(command_name), dim=1
+    )
+    if mode == "standing":
+        return (cmd_norm < 0.1).float()
+    return (cmd_norm >= 0.1).float()
+
+
+def upward_gated(
+    env: ManagerBasedRLEnv,
+    command_name: str = "base_velocity",
+    mode: str = "standing",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Upright penalty gated on velocity command mode.
+
+    Args:
+        env: The RL environment instance.
+        command_name: Velocity command term name.
+        mode: ``"standing"`` (vel < 0.1) or ``"walking"`` (vel >= 0.1).
+        asset_cfg: Scene entity configuration for the robot.
+
+    Returns:
+        torch.Tensor: Upright penalty, zeroed for non-matching mode.
+    """
+    asset: RigidObject = env.scene[asset_cfg.name]
+    raw = torch.square(1 + asset.data.projected_gravity_b[:, 2])
+    cmd_norm = torch.norm(
+        env.command_manager.get_command(command_name), dim=1
+    )
+    if mode == "standing":
+        return raw * (cmd_norm < 0.1).float()
+    return raw * (cmd_norm >= 0.1).float()
+
+
+def ang_vel_xy_l2_gated(
+    env: ManagerBasedRLEnv,
+    command_name: str = "base_velocity",
+    mode: str = "standing",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Angular velocity XY L2 penalty gated on velocity command mode.
+
+    Args:
+        env: The RL environment instance.
+        command_name: Velocity command term name.
+        mode: ``"standing"`` (vel < 0.1) or ``"walking"`` (vel >= 0.1).
+        asset_cfg: Scene entity configuration for the robot.
+
+    Returns:
+        torch.Tensor: Ang vel XY penalty, zeroed for non-matching mode.
+    """
+    asset: RigidObject = env.scene[asset_cfg.name]
+    raw = torch.sum(torch.square(asset.data.root_ang_vel_b[:, :2]), dim=1)
+    cmd_norm = torch.norm(
+        env.command_manager.get_command(command_name), dim=1
+    )
+    if mode == "standing":
+        return raw * (cmd_norm < 0.1).float()
+    return raw * (cmd_norm >= 0.1).float()
+
+
 def upright_exp(
     env: ManagerBasedRLEnv,
     std: float = 0.25,

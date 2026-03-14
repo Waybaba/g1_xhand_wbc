@@ -189,10 +189,27 @@ class WBCRewards(RewardsCfg):
         },
     )
 
-    alive = RewTerm(func=mdp.is_alive, weight=2.0)
+    # -- alive: high when standing, low when walking --
+    alive_standing = RewTerm(
+        func=mdp.is_alive_gated, weight=2.0,
+        params={"command_name": "base_velocity", "mode": "standing"},
+    )
+    alive_walking = RewTerm(
+        func=mdp.is_alive_gated, weight=0.15,
+        params={"command_name": "base_velocity", "mode": "walking"},
+    )
 
-    # -- base stability penalties --
-    upright = RewTerm(func=mdp.upward, weight=-5.0)
+    # -- upright: strict when standing, relaxed when walking --
+    upright_standing = RewTerm(
+        func=mdp.upward_gated, weight=-5.0,
+        params={"command_name": "base_velocity", "mode": "standing"},
+    )
+    upright_walking = RewTerm(
+        func=mdp.upward_gated, weight=-0.5,
+        params={"command_name": "base_velocity", "mode": "walking"},
+    )
+
+    # -- base stability --
     base_height = RewTerm(
         func=mdp.base_height_l2,
         weight=-10.0,
@@ -204,7 +221,16 @@ class WBCRewards(RewardsCfg):
         weight=-2.0,
         params={"command_name": "base_velocity"},
     )
-    base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.5)
+
+    # -- angular velocity: strict when standing, relaxed when walking --
+    ang_vel_standing = RewTerm(
+        func=mdp.ang_vel_xy_l2_gated, weight=-0.5,
+        params={"command_name": "base_velocity", "mode": "standing"},
+    )
+    ang_vel_walking = RewTerm(
+        func=mdp.ang_vel_xy_l2_gated, weight=-0.05,
+        params={"command_name": "base_velocity", "mode": "walking"},
+    )
 
     # -- velocity tracking (from locomotion) --
     track_lin_vel_xy = RewTerm(
