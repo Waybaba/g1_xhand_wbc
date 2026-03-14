@@ -21,7 +21,7 @@ commands are given.
 ```bash
 # Install the package
 cd locomotion/g1_xhand_wbc
-conda activate mimic
+conda activate wbc
 pip install -e source/custom_wbc
 
 # Test training (16 envs, GUI)
