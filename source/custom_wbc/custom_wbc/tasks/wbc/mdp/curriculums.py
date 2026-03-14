@@ -45,14 +45,15 @@ def arm_cmd_levels(
     command_term = env.command_manager.get_term("body_targets")
 
     reward_cfg = env.reward_manager.get_term_cfg(reward_term_name)
+    # Reason: normalize by max_episode_length (steps), matching OpenHomie's
+    # curriculum check: episode_sum / max_episode_length > 0.8 * weight.
     reward = (
         torch.mean(
             env.reward_manager._episode_sums[reward_term_name][env_ids]
         )
-        / env.max_episode_length_s
+        / env.max_episode_length
     )
 
-    # Reason: only check at episode boundaries to avoid noisy per-step updates.
     if env.common_step_counter % env.max_episode_length == 0:
         if reward > reward_cfg.weight * 0.8:
             command_term._curriculum_ratio = min(
@@ -99,7 +100,7 @@ def lin_vel_cmd_levels(
         torch.mean(
             env.reward_manager._episode_sums[reward_term_name][env_ids]
         )
-        / env.max_episode_length_s
+        / env.max_episode_length
     )
 
     if env.common_step_counter % env.max_episode_length == 0:

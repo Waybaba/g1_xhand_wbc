@@ -485,49 +485,25 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             },
         )
 
-        # Reason: velocity-gated forces -- gentle when standing, strong
-        # when walking.  Standing uses standby-level disturbances for
-        # stable balance learning; walking uses locomotion-level for
-        # robust gait training.
-        self.events.base_external_force_torque = EventTerm(
-            func=mdp.velocity_gated_external_force,
-            mode="interval",
-            interval_range_s=(0.0, 0.0),
-            params={
-                "asset_cfg": SceneEntityCfg(
-                    "robot", body_names=["torso_link"]
-                ),
-                "command_name": "base_velocity",
-                "standing_force_range": (-2.0, 2.0),
-                "standing_torque_range": (-1.0, 1.0),
-                "walking_force_range": (-10.0, 10.0),
-                "walking_torque_range": (-5.0, 5.0),
-            },
-        )
+        # Reason: OpenHomie uses no external force/torque -- disable it.
+        self.events.base_external_force_torque = None
 
-        # Reason: velocity-gated pushes -- standby-strength when standing,
-        # locomotion-strength when walking.
+        # Reason: velocity-gated pushes matching OpenHomie's ±0.5 xy.
+        # Standing gets gentle ±0.3 xy; walking gets ±0.5 xy (OpenHomie).
+        # No z/roll/pitch/yaw push -- OpenHomie only pushes on x/y.
         self.events.push_robot = EventTerm(
             func=mdp.velocity_gated_push,
             mode="interval",
-            interval_range_s=(1.0, 3.0),
+            interval_range_s=(1.0, 4.0),
             params={
                 "command_name": "base_velocity",
                 "standing_velocity_range": {
                     "x": (-0.3, 0.3),
                     "y": (-0.3, 0.3),
-                    "z": (-0.1, 0.1),
-                    "roll": (-0.15, 0.15),
-                    "pitch": (-0.15, 0.15),
-                    "yaw": (-0.3, 0.3),
                 },
                 "walking_velocity_range": {
-                    "x": (-1.0, 1.0),
-                    "y": (-1.0, 1.0),
-                    "z": (-0.3, 0.3),
-                    "roll": (-0.5, 0.5),
-                    "pitch": (-0.5, 0.5),
-                    "yaw": (-1.0, 1.0),
+                    "x": (-0.5, 0.5),
+                    "y": (-0.5, 0.5),
                 },
             },
         )
