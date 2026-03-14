@@ -42,7 +42,26 @@ from isaaclab_tasks.manager_based.locomotion.velocity.velocity_env_cfg import (
     ObservationsCfg as BaseObservationsCfg,
     RewardsCfg,
 )
+from isaaclab.terrains import TerrainGeneratorCfg
+from isaaclab.terrains.trimesh import MeshPlaneTerrainCfg
+
 from custom_wbc.robots.g1 import G1_CYLINDER_CFG, G1_BODY_ACTION_SCALE
+
+# All 29 G1 body joints (legs + waist + arms, no hands)
+G1_WBC_TERRAIN_CFG = TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=9,
+    num_cols=21,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    sub_terrains={
+        "flat": MeshPlaneTerrainCfg(proportion=0.5),
+    },
+)
 
 # All 29 G1 body joints (legs + waist + arms, no hands)
 G1_BODY_JOINT_NAMES = [
@@ -354,9 +373,10 @@ class WBCRewards(RewardsCfg):
 class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
     """Unified WBC environment: standby + locomotion merged.
 
-    Flat ground, dark sky.  OpenHomie-aligned reward weights.
-    Body pose command with arm/waist_yaw curriculum gated on
-    velocity tracking.  Linear velocity curriculum widens range as
+    Locomotion terrain grid, dark sky.  OpenHomie-aligned reward weights.
+    Velocity-gated disturbances: gentle pushes when standing, aggressive
+    when walking.  Body pose command with arm/waist_yaw curriculum gated
+    on velocity tracking.  Linear velocity curriculum widens range as
     tracking improves; angular velocity at full range from start.
     50/50 standing/walking ratio.  Mode-switching freezes body commands
     during walking.
@@ -376,9 +396,11 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         )
         self.scene.height_scanner = None
 
-        # Flat ground -- no terrain generator
-        self.scene.terrain.terrain_type = "plane"
-        self.scene.terrain.terrain_generator = None
+        # Flat terrain grid (same layout as locomotion for visual spacing)
+        self.scene.terrain.terrain_generator = G1_WBC_TERRAIN_CFG
+        self.scene.terrain.max_init_terrain_level = (
+            G1_WBC_TERRAIN_CFG.num_rows - 1
+        )
 
         # Dark sky: uniform dome light with no HDR texture
         from isaaclab.assets import AssetBaseCfg
@@ -394,7 +416,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.sim.physx.gpu_max_rigid_patch_count = 2**24
 
         # =============================================================
-        # Domain randomization (locomotion-strength for walking robustness)
+        # Domain randomization (velocity-gated: gentle standing, strong walking)
         # =============================================================
 
         # Friction
@@ -463,29 +485,52 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             },
         )
 
-        # Reason: locomotion-strength external forces for walking robustness.
-        self.events.base_external_force_torque.params[
-            "asset_cfg"
-        ].body_names = ["torso_link"]
-        self.events.base_external_force_torque.params["force_range"] = (
-            -10.0,
-            10.0,
-        )
-        self.events.base_external_force_torque.params["torque_range"] = (
-            -5.0,
-            5.0,
+        # Reason: velocity-gated forces -- gentle when standing, strong
+        # when walking.  Standing uses standby-level disturbances for
+        # stable balance learning; walking uses locomotion-level for
+        # robust gait training.
+        self.events.base_external_force_torque = EventTerm(
+            func=mdp.velocity_gated_external_force,
+            mode="interval",
+            interval_range_s=(0.0, 0.0),
+            params={
+                "asset_cfg": SceneEntityCfg(
+                    "robot", body_names=["torso_link"]
+                ),
+                "command_name": "base_velocity",
+                "standing_force_range": (-2.0, 2.0),
+                "standing_torque_range": (-1.0, 1.0),
+                "walking_force_range": (-10.0, 10.0),
+                "walking_torque_range": (-5.0, 5.0),
+            },
         )
 
-        # Reason: aggressive pushes every 1-3s (locomotion-strength).
-        self.events.push_robot.interval_range_s = (1.0, 3.0)
-        self.events.push_robot.params["velocity_range"] = {
-            "x": (-1.0, 1.0),
-            "y": (-1.0, 1.0),
-            "z": (-0.3, 0.3),
-            "roll": (-0.5, 0.5),
-            "pitch": (-0.5, 0.5),
-            "yaw": (-1.0, 1.0),
-        }
+        # Reason: velocity-gated pushes -- standby-strength when standing,
+        # locomotion-strength when walking.
+        self.events.push_robot = EventTerm(
+            func=mdp.velocity_gated_push,
+            mode="interval",
+            interval_range_s=(1.0, 3.0),
+            params={
+                "command_name": "base_velocity",
+                "standing_velocity_range": {
+                    "x": (-0.3, 0.3),
+                    "y": (-0.3, 0.3),
+                    "z": (-0.1, 0.1),
+                    "roll": (-0.15, 0.15),
+                    "pitch": (-0.15, 0.15),
+                    "yaw": (-0.3, 0.3),
+                },
+                "walking_velocity_range": {
+                    "x": (-1.0, 1.0),
+                    "y": (-1.0, 1.0),
+                    "z": (-0.3, 0.3),
+                    "roll": (-0.5, 0.5),
+                    "pitch": (-0.5, 0.5),
+                    "yaw": (-1.0, 1.0),
+                },
+            },
+        )
 
         # Disable wrist forces initially
         self.events.left_hand_force = None
@@ -594,6 +639,13 @@ class G1WBCEnvCfg_PLAY(G1WBCEnvCfg):
         self.observations.policy.enable_corruption = False
         self.events.base_external_force_torque = None
         self.events.push_robot = None
+
+        # Smaller terrain grid for play
+        self.scene.terrain.max_init_terrain_level = None
+        if self.scene.terrain.terrain_generator is not None:
+            self.scene.terrain.terrain_generator.num_rows = 5
+            self.scene.terrain.terrain_generator.num_cols = 5
+            self.scene.terrain.terrain_generator.curriculum = False
 
         # Full arm range for play
         self.commands.body_targets.initial_ratio = 1.0

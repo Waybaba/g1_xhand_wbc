@@ -1,6 +1,7 @@
 """Custom event functions for domain randomization.
 
 Adapted from whole_body_tracking for sim2real robustness.
+Includes velocity-gated push/force events for WBC standing/walking modes.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import torch
 from typing import TYPE_CHECKING, Literal
 
 import isaaclab.utils.math as math_utils
-from isaaclab.assets import Articulation
+from isaaclab.assets import Articulation, RigidObject
 from isaaclab.envs.mdp.events import _randomize_prop_by_op
 from isaaclab.managers import SceneEntityCfg
 
@@ -110,3 +111,127 @@ def randomize_rigid_body_com(
     coms = asset.root_physx_view.get_coms().clone()
     coms[:, body_ids, :3] += rand_samples
     asset.root_physx_view.set_coms(coms, env_ids)
+
+
+# ===================================================================
+# Velocity-gated disturbance events
+# ===================================================================
+
+
+def velocity_gated_push(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    standing_velocity_range: dict[str, tuple[float, float]],
+    walking_velocity_range: dict[str, tuple[float, float]],
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> None:
+    """Push the robot with mode-dependent strength.
+
+    Standing envs (velocity command norm < 0.1) receive gentle pushes
+    matching the standby environment. Walking envs receive aggressive
+    locomotion-strength pushes.
+
+    Args:
+        env: The environment instance.
+        env_ids: Environment indices whose push timer expired.
+        standing_velocity_range: Velocity push ranges for standing mode.
+        walking_velocity_range: Velocity push ranges for walking mode.
+        command_name: Name of the velocity command term.
+        asset_cfg: Scene entity configuration for the robot.
+    """
+    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    vel_w = asset.data.root_vel_w[env_ids]
+
+    cmd = env.command_manager.get_command(command_name)
+    cmd_norm = torch.norm(cmd[env_ids], dim=1)
+    is_standing = cmd_norm < 0.1
+
+    # Reason: build per-env ranges by selecting standing or walking params
+    # for each axis based on the velocity command mode.
+    keys = ["x", "y", "z", "roll", "pitch", "yaw"]
+    standing_ranges = torch.tensor(
+        [standing_velocity_range.get(k, (0.0, 0.0)) for k in keys],
+        device=asset.device,
+    )
+    walking_ranges = torch.tensor(
+        [walking_velocity_range.get(k, (0.0, 0.0)) for k in keys],
+        device=asset.device,
+    )
+
+    mask = is_standing.unsqueeze(1).unsqueeze(2).expand(-1, 6, 2)
+    per_env_ranges = torch.where(mask, standing_ranges.unsqueeze(0), walking_ranges.unsqueeze(0))
+
+    push = math_utils.sample_uniform(
+        per_env_ranges[:, :, 0], per_env_ranges[:, :, 1],
+        (len(env_ids), 6), device=asset.device,
+    )
+    vel_w += push
+    asset.write_root_velocity_to_sim(vel_w, env_ids=env_ids)
+
+
+def velocity_gated_external_force(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    standing_force_range: tuple[float, float],
+    standing_torque_range: tuple[float, float],
+    walking_force_range: tuple[float, float],
+    walking_torque_range: tuple[float, float],
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> None:
+    """Apply external forces/torques with mode-dependent strength.
+
+    Standing envs receive gentle forces (standby-level), walking envs
+    receive aggressive forces (locomotion-level).
+
+    Args:
+        env: The environment instance.
+        env_ids: Environment indices to apply forces to.
+        standing_force_range: Force range (min, max) for standing mode.
+        standing_torque_range: Torque range (min, max) for standing mode.
+        walking_force_range: Force range (min, max) for walking mode.
+        walking_torque_range: Torque range (min, max) for walking mode.
+        command_name: Name of the velocity command term.
+        asset_cfg: Scene entity configuration for the robot.
+    """
+    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device=asset.device)
+
+    num_bodies = (
+        len(asset_cfg.body_ids) if isinstance(asset_cfg.body_ids, list)
+        else asset.num_bodies
+    )
+
+    cmd = env.command_manager.get_command(command_name)
+    cmd_norm = torch.norm(cmd[env_ids], dim=1)
+    is_standing = cmd_norm < 0.1
+
+    size = (len(env_ids), num_bodies, 3)
+
+    # Reason: sample from both ranges then select per-env based on mode.
+    forces_standing = math_utils.sample_uniform(
+        *standing_force_range, size, asset.device,
+    )
+    forces_walking = math_utils.sample_uniform(
+        *walking_force_range, size, asset.device,
+    )
+    torques_standing = math_utils.sample_uniform(
+        *standing_torque_range, size, asset.device,
+    )
+    torques_walking = math_utils.sample_uniform(
+        *walking_torque_range, size, asset.device,
+    )
+
+    mask = is_standing.view(-1, 1, 1).expand_as(forces_standing)
+    forces = torch.where(mask, forces_standing, forces_walking)
+    torques = torch.where(mask, torques_standing, torques_walking)
+
+    asset.permanent_wrench_composer.set_forces_and_torques(
+        forces=forces,
+        torques=torques,
+        body_ids=asset_cfg.body_ids,
+        env_ids=env_ids,
+    )
