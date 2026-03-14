@@ -13,10 +13,12 @@ Observation layout (111 dims):
   + actions(29) = 111.
 Critic obs: above + base_lin_vel(3) = 114.
 
-Three independent curricula:
-  1. arm_cmd_levels: ramps arm + waist_yaw offset range (episode survival).
-  2. lin_vel_cmd_levels: expands linear velocity range (tracking reward).
-  3. ang_vel_cmd_levels: expands angular velocity range (tracking reward).
+Reward structure aligned with OpenHomie: high tracking weights, low
+stability penalties, no alive reward.  Standing/walking differentiation
+via gated feet_contact, base_xy_vel, and gait rewards only.
+
+Single curriculum: arm_cmd_levels gates arm perturbation on velocity
+tracking quality.  No velocity curriculum -- full range from start.
 """
 
 import math
@@ -158,12 +160,11 @@ class WBCActionsCfg(BaseActionsCfg):
 
 @configclass
 class WBCRewards(RewardsCfg):
-    """Merged reward set -- body pose tracking + locomotion.
+    """OpenHomie-aligned rewards: body pose tracking + locomotion.
 
-    Body tracking (L1 + tanh) is always active.
-    Velocity tracking and gait are always active (but velocity commands
-    are zero for standing envs, so the reward naturally evaluates to 1.0).
-    ``base_xy_vel`` penalty only fires when velocity command < 0.1.
+    High tracking weights, low stability penalties, no alive reward.
+    Gating is minimal: ``base_xy_vel`` and ``feet_contact`` are
+    standing-only; ``gait`` is walking-only.
     """
 
     # -- task: body pose tracking (L1 penalty + tanh bonus) --
@@ -189,27 +190,8 @@ class WBCRewards(RewardsCfg):
         },
     )
 
-    # -- alive: high when standing, low when walking --
-    alive_standing = RewTerm(
-        func=mdp.is_alive_gated, weight=2.0,
-        params={"command_name": "base_velocity", "mode": "standing"},
-    )
-    alive_walking = RewTerm(
-        func=mdp.is_alive_gated, weight=0.15,
-        params={"command_name": "base_velocity", "mode": "walking"},
-    )
-
-    # -- upright: strict when standing, relaxed when walking --
-    upright_standing = RewTerm(
-        func=mdp.upward_gated, weight=-5.0,
-        params={"command_name": "base_velocity", "mode": "standing"},
-    )
-    upright_walking = RewTerm(
-        func=mdp.upward_gated, weight=-0.5,
-        params={"command_name": "base_velocity", "mode": "walking"},
-    )
-
-    # -- base stability --
+    # -- base stability (OpenHomie-aligned, ungated) --
+    upright = RewTerm(func=mdp.upward, weight=-1.5)
     base_height = RewTerm(
         func=mdp.base_height_l2,
         weight=-10.0,
@@ -221,21 +203,12 @@ class WBCRewards(RewardsCfg):
         weight=-2.0,
         params={"command_name": "base_velocity"},
     )
+    base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.025)
 
-    # -- angular velocity: strict when standing, relaxed when walking --
-    ang_vel_standing = RewTerm(
-        func=mdp.ang_vel_xy_l2_gated, weight=-0.5,
-        params={"command_name": "base_velocity", "mode": "standing"},
-    )
-    ang_vel_walking = RewTerm(
-        func=mdp.ang_vel_xy_l2_gated, weight=-0.05,
-        params={"command_name": "base_velocity", "mode": "walking"},
-    )
-
-    # -- velocity tracking (from locomotion) --
+    # -- velocity tracking (OpenHomie-aligned weights) --
     track_lin_vel_xy = RewTerm(
         func=mdp.track_lin_vel_xy_yaw_frame_exp,
-        weight=1.0,
+        weight=1.5,
         params={
             "std": math.sqrt(0.25),
             "command_name": "base_velocity",
@@ -243,7 +216,7 @@ class WBCRewards(RewardsCfg):
     )
     track_ang_vel_z = RewTerm(
         func=mdp.track_ang_vel_z_world_exp,
-        weight=0.5,
+        weight=2.0,
         params={
             "std": math.sqrt(0.25),
             "command_name": "base_velocity",
@@ -338,7 +311,7 @@ class WBCRewards(RewardsCfg):
     # -- feet --
     feet_contact = RewTerm(
         func=mdp.feet_contact_reward,
-        weight=2.0,
+        weight=0.75,
         params={
             "sensor_cfg": SceneEntityCfg(
                 "contact_forces", body_names=".*ankle_roll.*"
@@ -377,9 +350,11 @@ class WBCRewards(RewardsCfg):
 class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
     """Unified WBC environment: standby + locomotion merged.
 
-    Flat ground, dark sky.  Body pose command with arm/waist_yaw
-    curriculum + velocity command with velocity curriculum.
-    Mode-switching freezes body commands during walking.
+    Flat ground, dark sky.  OpenHomie-aligned reward weights.
+    Body pose command with arm/waist_yaw curriculum gated on
+    velocity tracking.  No velocity curriculum -- full range from start.
+    50/50 standing/walking ratio.  Mode-switching freezes body commands
+    during walking.
     """
 
     observations: WBCObservationsCfg = WBCObservationsCfg()
@@ -536,22 +511,22 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         # Commands: velocity + body pose with mode-switching
         # =============================================================
 
-        # Velocity command (start 80% walking; curriculum ramps standing ratio)
+        # Velocity command (50/50 standing/walking, full range, no curriculum)
         self.commands.base_velocity = mdp.UniformLevelVelocityCommandCfg(
             asset_name="robot",
-            resampling_time_range=(10.0, 10.0),
+            resampling_time_range=(4.0, 4.0),
             heading_command=False,
             debug_vis=True,
-            rel_standing_envs=0.2,
+            rel_standing_envs=0.5,
             ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-                lin_vel_x=(0.0, 0.5),
-                lin_vel_y=(-0.1, 0.1),
-                ang_vel_z=(-0.5, 0.5),
+                lin_vel_x=(-0.8, 1.2),
+                lin_vel_y=(-0.5, 0.5),
+                ang_vel_z=(-0.8, 0.8),
             ),
             limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-                lin_vel_x=(-0.5, 1.5),
+                lin_vel_x=(-0.8, 1.2),
                 lin_vel_y=(-0.5, 0.5),
-                ang_vel_z=(-1.5, 1.5),
+                ang_vel_z=(-0.8, 0.8),
             ),
         )
 
@@ -571,7 +546,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         )
 
         # =============================================================
-        # Curriculum: three independent progressions
+        # Curriculum: arm perturbation only (no velocity curriculum)
         # =============================================================
         self.curriculum.terrain_levels = None
         self.curriculum.arm_cmd_levels = CurrTerm(
@@ -579,15 +554,10 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             params={
                 "step_size": 0.05,
                 "reward_term_name": "track_lin_vel_xy",
-                "standing_range": (0.2, 0.5),
             },
         )
-        self.curriculum.lin_vel_cmd_levels = CurrTerm(
-            func=mdp.lin_vel_cmd_levels,
-        )
-        self.curriculum.ang_vel_cmd_levels = CurrTerm(
-            func=mdp.ang_vel_cmd_levels,
-        )
+        self.curriculum.lin_vel_cmd_levels = None
+        self.curriculum.ang_vel_cmd_levels = None
 
         # =============================================================
         # Terminations
@@ -618,8 +588,5 @@ class G1WBCEnvCfg_PLAY(G1WBCEnvCfg):
         self.events.base_external_force_torque = None
         self.events.push_robot = None
 
-        # Full arm range and moderate velocity for play
+        # Full arm range for play
         self.commands.body_targets.initial_ratio = 1.0
-        self.commands.base_velocity.ranges.lin_vel_x = (0.0, 1.0)
-        self.commands.base_velocity.ranges.lin_vel_y = (-0.3, 0.3)
-        self.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)
