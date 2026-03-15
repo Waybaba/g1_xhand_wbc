@@ -155,7 +155,7 @@ def lin_vel_cmd_levels(
     ramp_interval: int = 2000,
     vel_cmd_gate: float = 0.1,
     tracking_threshold: float = 0.7,
-    alive_gate_threshold: float = 0.05,
+    alive_gate_threshold: float = 0.04,
 ) -> torch.Tensor:
     """Widen linear velocity command range when walking envs track well.
 

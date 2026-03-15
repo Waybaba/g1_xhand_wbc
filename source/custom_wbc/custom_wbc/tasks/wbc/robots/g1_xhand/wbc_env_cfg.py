@@ -579,8 +579,8 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
                 "advance_size": 0.01,
                 "retreat_size": 0.02,
                 "ramp_interval": 5000,
-                "alive_advance_threshold": 0.10,
-                "alive_retreat_threshold": 0.03,
+                "alive_advance_threshold": 0.04,
+                "alive_retreat_threshold": 0.015,
             },
         )
         self.curriculum.lin_vel_cmd_levels = CurrTerm(
