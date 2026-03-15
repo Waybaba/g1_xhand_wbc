@@ -36,8 +36,9 @@ def body_target_tracking(
 ) -> torch.Tensor:
     """Penalize deviation of commanded joints from their targets.
 
-    Uses the full 29-joint internal buffer for the PD comparison,
-    but the command term's ``full_body_command`` provides these.
+    Only compares the 15 actively commanded joints (arms + waist_yaw),
+    not all 29.  Leg joints must swing freely for walking and are
+    regularized by separate ``joint_deviation_*`` terms instead.
 
     Args:
         env: The RL environment instance.
@@ -49,8 +50,11 @@ def body_target_tracking(
     """
     asset: Articulation = env.scene[asset_cfg.name]
     cmd_term = env.command_manager.get_term(command_name)
-    targets = cmd_term.full_body_command
-    actual_pos = asset.data.joint_pos[:, asset_cfg.joint_ids]
+    # Reason: _cmd_local contains the 15 indices (14 arm + 1 waist_yaw)
+    # within the 29-joint buffer that have active commands.
+    cmd_idx = cmd_term._cmd_local
+    targets = cmd_term.full_body_command[:, cmd_idx]
+    actual_pos = asset.data.joint_pos[:, asset_cfg.joint_ids][:, cmd_idx]
     return torch.sum(torch.abs(actual_pos - targets), dim=1)
 
 
@@ -63,6 +67,7 @@ def body_target_tracking_tanh(
     """Fine-grained tanh reward for body pose tracking.
 
     Returns ``1 - tanh(error / std)`` for shaped gradient near target.
+    Only compares the 15 actively commanded joints (arms + waist_yaw).
 
     Args:
         env: The RL environment instance.
@@ -75,8 +80,9 @@ def body_target_tracking_tanh(
     """
     asset: Articulation = env.scene[asset_cfg.name]
     cmd_term = env.command_manager.get_term(command_name)
-    targets = cmd_term.full_body_command
-    actual_pos = asset.data.joint_pos[:, asset_cfg.joint_ids]
+    cmd_idx = cmd_term._cmd_local
+    targets = cmd_term.full_body_command[:, cmd_idx]
+    actual_pos = asset.data.joint_pos[:, asset_cfg.joint_ids][:, cmd_idx]
     error = torch.sum(torch.abs(actual_pos - targets), dim=1)
     return 1.0 - torch.tanh(error / std)
 

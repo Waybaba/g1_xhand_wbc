@@ -286,6 +286,28 @@ class WBCRewards(RewardsCfg):
     )
 
     # -- joint regularization --
+    # Reason: hip_roll / hip_yaw should stay near default during walking;
+    # hip_pitch, knee, ankle are excluded because they must swing for gait.
+    joint_deviation_legs = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-1.0,
+        params={
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                joint_names=[".*_hip_roll_joint", ".*_hip_yaw_joint"],
+            ),
+        },
+    )
+    joint_deviation_waist_rp = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-1.0,
+        params={
+            "asset_cfg": SceneEntityCfg(
+                "robot",
+                joint_names=["waist_roll_joint", "waist_pitch_joint"],
+            ),
+        },
+    )
     joint_vel = RewTerm(
         func=mdp.joint_vel_l2,
         weight=-0.001,
@@ -519,7 +541,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             resampling_time_range=(4.0, 4.0),
             heading_command=False,
             debug_vis=True,
-            rel_standing_envs=0.5,
+            rel_standing_envs=0.3,
             ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
                 lin_vel_x=(0.0, 0.5),
                 lin_vel_y=(-0.1, 0.1),
@@ -554,8 +576,11 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.curriculum.arm_cmd_levels = CurrTerm(
             func=mdp.arm_cmd_levels,
             params={
-                "step_size": 0.01,
-                "ramp_interval": 2000,
+                "advance_size": 0.01,
+                "retreat_size": 0.02,
+                "ramp_interval": 5000,
+                "alive_advance_threshold": 0.10,
+                "alive_retreat_threshold": 0.03,
             },
         )
         self.curriculum.lin_vel_cmd_levels = CurrTerm(

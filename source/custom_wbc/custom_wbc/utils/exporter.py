@@ -92,6 +92,16 @@ def attach_onnx_metadata(
         "action_scale": action_term._scale[0].cpu().tolist(),
     }
 
+    # Reason: body_pose_commands is a 15-dim subset of the 29-dim body
+    # joints.  Store the indices so the C++ deployer can extract them
+    # from the incoming 29-DOF Float64MultiArray.
+    if "body_targets" in command_names:
+        body_cmd = env.command_manager.get_term("body_targets")
+        if hasattr(body_cmd, "_cmd_local"):
+            metadata["body_pose_command_indices"] = body_cmd._cmd_local
+            defaults_15 = body_cmd._default_pos[body_cmd._cmd_local].cpu().tolist()
+            metadata["body_pose_command_defaults"] = defaults_15
+
     model = onnx.load(onnx_path)
 
     for k, v in metadata.items():

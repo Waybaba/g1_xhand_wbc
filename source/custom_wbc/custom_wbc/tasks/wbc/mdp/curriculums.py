@@ -1,9 +1,9 @@
 """Curriculum terms for the unified WBC controller.
 
 Two curricula:
-1. ``arm_cmd_levels`` -- ramps arm + waist_yaw perturbation range on a
-   steady time-based schedule (every 2000 global steps, +0.01).
-   Reaches full perturbation after ~200K steps (~3-4 h on 4096 envs).
+1. ``arm_cmd_levels`` -- adaptive ramp for arm + waist_yaw perturbation.
+   Advances when the robot is stable (alive reward above threshold),
+   retreats when it crashes.  Self-corrects to the robot's capability.
 2. ``lin_vel_cmd_levels`` -- widens linear velocity range once the robot
    shows minimal tracking ability (threshold = 10% of weight).
 """
@@ -13,6 +13,12 @@ from __future__ import annotations
 import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+try:
+    from isaaclab.utils.math import quat_apply_inverse, yaw_quat
+except ImportError:
+    from isaaclab.utils.math import quat_rotate_inverse as quat_apply_inverse
+    from isaaclab.utils.math import yaw_quat
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -45,21 +51,29 @@ def _get_logged_reward(env: ManagerBasedRLEnv, reward_term_name: str) -> float:
 def arm_cmd_levels(
     env: ManagerBasedRLEnv,
     env_ids: Sequence[int],
-    step_size: float = 0.01,
-    ramp_interval: int = 2000,
+    advance_size: float = 0.01,
+    retreat_size: float = 0.02,
+    ramp_interval: int = 3000,
+    alive_advance_threshold: float = 0.015,
+    alive_retreat_threshold: float = 0.005,
 ) -> torch.Tensor:
-    """Advance arm + waist_yaw curriculum on a steady time-based ramp.
+    """Adaptive arm + waist_yaw curriculum: advance when stable, retreat when crashing.
 
-    Increments by ``step_size`` every ``ramp_interval`` global steps,
-    starting from the very beginning of training.  This gives the robot
-    gradual exposure to arm perturbations without waiting for a reward
-    threshold that may never be crossed.
+    Uses the ``alive`` reward as a proxy for episode survival.  When the
+    robot is surviving well (alive > advance threshold, ~100 step
+    episodes), the perturbation ratio increases.  When it crashes
+    (alive < retreat threshold, ~33 step episodes), the ratio decreases
+    to let the policy recover.  A neutral zone between the thresholds
+    holds the ratio steady.
 
     Args:
         env: The RL environment instance.
         env_ids: Indices of environments being reset.
-        step_size: How much to increase the ratio per advancement.
-        ramp_interval: Advance every this many global env steps.
+        advance_size: Ratio increment when stable.
+        retreat_size: Ratio decrement when crashing.
+        ramp_interval: Check every this many global env steps.
+        alive_advance_threshold: Alive reward above which to advance.
+        alive_retreat_threshold: Alive reward below which to retreat.
 
     Returns:
         torch.Tensor: Current arm curriculum ratio in [0, 1].
@@ -71,20 +85,67 @@ def arm_cmd_levels(
         env.common_step_counter > 0
         and env.common_step_counter % ramp_interval == 0
     ):
-        command_term._curriculum_ratio = min(
-            command_term._curriculum_ratio + step_size, 1.0
-        )
+        alive = _get_logged_reward(env, "alive")
+        ratio = command_term._curriculum_ratio
+
+        if alive > alive_advance_threshold:
+            command_term._curriculum_ratio = min(ratio + advance_size, 1.0)
+        elif alive < alive_retreat_threshold:
+            command_term._curriculum_ratio = max(ratio - retreat_size, 0.0)
 
     ratio = command_term._curriculum_ratio
 
     if abs(ratio - _LAST_PRINTED_RATIO) > 0.005:
         _LAST_PRINTED_RATIO = ratio
+        alive = _get_logged_reward(env, "alive")
         print(
             f"[Curriculum] arm_cmd_levels={ratio:.3f}"
+            f"  alive={alive:.4f}"
             f"  step={env.common_step_counter}"
         )
 
     return torch.tensor(ratio, device=env.device)
+
+
+def _compute_walking_vel_tracking(
+    env: ManagerBasedRLEnv,
+    vel_cmd_gate: float = 0.1,
+    std: float = 0.5,
+) -> tuple[float, int]:
+    """Compute velocity tracking reward for walking envs only.
+
+    Directly evaluates ``exp(-error/std^2)`` for environments whose
+    velocity command norm exceeds ``vel_cmd_gate``, bypassing the
+    logged reward which averages standing + walking together.
+
+    Args:
+        env: The RL environment instance.
+        vel_cmd_gate: Minimum command norm to count as walking.
+        std: Standard deviation for the exponential kernel (must match
+             the reward term's ``std`` parameter).
+
+    Returns:
+        tuple: (mean_tracking_reward, n_walking_envs).
+    """
+    vel_cmds = env.command_manager.get_command("base_velocity")
+    cmd_norms = torch.norm(vel_cmds[:, :2], dim=1)
+    walking_mask = cmd_norms > vel_cmd_gate
+    n_walking = int(walking_mask.sum().item())
+
+    if n_walking == 0:
+        return 0.0, 0
+
+    asset = env.scene["robot"]
+    vel_yaw = quat_apply_inverse(
+        yaw_quat(asset.data.root_quat_w),
+        asset.data.root_lin_vel_w[:, :3],
+    )
+    lin_vel_error = torch.sum(
+        torch.square(vel_cmds[:, :2] - vel_yaw[:, :2]), dim=1
+    )
+    tracking = torch.exp(-lin_vel_error / (std ** 2))
+    mean_reward = tracking[walking_mask].mean().item()
+    return mean_reward, n_walking
 
 
 def lin_vel_cmd_levels(
@@ -92,18 +153,21 @@ def lin_vel_cmd_levels(
     env_ids: Sequence[int],
     reward_term_name: str = "track_lin_vel_xy",
     ramp_interval: int = 2000,
+    vel_cmd_gate: float = 0.1,
 ) -> torch.Tensor:
-    """Widen linear velocity command range when tracking is minimally ok.
+    """Widen linear velocity command range when walking envs track well.
 
     Expands ``lin_vel_x`` and ``lin_vel_y`` by +/-0.05 m/s when the
-    mean episode reward exceeds 10% of its weight, checked every
-    ``ramp_interval`` global steps.
+    mean tracking reward *from walking envs only* (vel_cmd > gate)
+    exceeds the threshold.  Standing envs (vel_cmd ~ 0) are excluded
+    so their perfect zero-velocity tracking doesn't inflate the metric.
 
     Args:
         env: The RL environment instance.
         env_ids: Indices of environments being evaluated.
-        reward_term_name: Reward term to monitor for progression.
+        reward_term_name: Reward term whose weight sets the threshold.
         ramp_interval: Check every this many global env steps.
+        vel_cmd_gate: Minimum velocity command norm to count as walking.
 
     Returns:
         torch.Tensor: Current upper bound of lin_vel_x range.
@@ -113,16 +177,19 @@ def lin_vel_cmd_levels(
     ranges = command_term.cfg.ranges
     limit_ranges = command_term.cfg.limit_ranges
 
-    reward_term = env.reward_manager.get_term_cfg(reward_term_name)
-    reward = _get_logged_reward(env, reward_term_name)
-    # Reason: 10% of weight is easily reachable at ~100 step episodes
-    threshold = reward_term.weight * 0.1
+    # Reason: threshold is relative to the raw tracking metric [0, 1]
+    # (not scaled by weight).  0.3 means walking envs must track at
+    # least 30% of the commanded velocity before the range expands.
+    threshold = 0.3
 
     if (
         env.common_step_counter > 0
         and env.common_step_counter % ramp_interval == 0
     ):
-        if reward > threshold:
+        reward, n_walking = _compute_walking_vel_tracking(
+            env, vel_cmd_gate=vel_cmd_gate
+        )
+        if n_walking > 0 and reward > threshold:
             delta_command = torch.tensor([-0.05, 0.05], device=env.device)
             ranges.lin_vel_x = torch.clamp(
                 torch.tensor(ranges.lin_vel_x, device=env.device)
@@ -140,10 +207,14 @@ def lin_vel_cmd_levels(
     cur_vel = ranges.lin_vel_x[1]
     if abs(cur_vel - _LAST_PRINTED_VEL) > 0.01:
         _LAST_PRINTED_VEL = cur_vel
+        reward, n_walking = _compute_walking_vel_tracking(
+            env, vel_cmd_gate=vel_cmd_gate
+        )
         print(
             f"[Curriculum] lin_vel expanded: "
             f"x={ranges.lin_vel_x}, y={ranges.lin_vel_y}"
-            f"  reward={reward:.4f}  threshold={threshold:.4f}"
+            f"  walking_track={reward:.4f}  threshold={threshold:.4f}"
+            f"  n_walking={n_walking}"
         )
 
     return torch.tensor(cur_vel, device=env.device)
