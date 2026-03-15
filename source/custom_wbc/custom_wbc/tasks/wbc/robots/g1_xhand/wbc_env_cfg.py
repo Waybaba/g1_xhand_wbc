@@ -543,7 +543,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             debug_vis=True,
             rel_standing_envs=0.3,
             ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-                lin_vel_x=(0.0, 0.5),
+                lin_vel_x=(0.0, 0.3),
                 lin_vel_y=(-0.1, 0.1),
                 ang_vel_z=(-0.8, 0.8),
             ),
@@ -599,7 +599,7 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
             "sensor_cfg"
         ].body_names = "torso_link"
         self.terminations.bad_orientation = DoneTerm(
-            func=mdp.bad_orientation, params={"limit_angle": 0.8}
+            func=mdp.bad_orientation, params={"limit_angle": 1.2}
         )
         self.terminations.base_height = DoneTerm(
             func=mdp.root_height_below_minimum,

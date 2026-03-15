@@ -163,6 +163,7 @@ class TestLinVelCmdLevelsGating:
             step=2000,
             vel_cmds=torch.zeros(100, 3),
         )
+        env.extras = {"log": {"Episode_Reward/alive": 0.12}}
         mod = _load_curriculums()
 
         initial_x_max = env.command_manager.get_term("base_velocity").cfg.ranges.lin_vel_x[1]
@@ -191,6 +192,8 @@ class TestLinVelCmdLevelsGating:
             root_quat_w=root_quat,
             root_lin_vel_w=root_vel,
         )
+        # alive must be above gate threshold for expansion
+        env.extras = {"log": {"Episode_Reward/alive": 0.12}}
         mod = _load_curriculums()
 
         initial_x_max = env.command_manager.get_term("base_velocity").cfg.ranges.lin_vel_x[1]
@@ -205,7 +208,7 @@ class TestLinVelCmdLevelsGating:
         """Walking envs with bad tracking should NOT trigger expansion."""
         num_envs = 100
         vel_cmds = torch.zeros(num_envs, 3)
-        vel_cmds[50:, 0] = 0.8  # large cmd so exp(-error/std^2) << threshold
+        vel_cmds[50:, 0] = 0.5
 
         root_vel = torch.zeros(num_envs, 3)
         # walking envs have zero actual velocity -- terrible tracking
@@ -219,6 +222,8 @@ class TestLinVelCmdLevelsGating:
             root_quat_w=root_quat,
             root_lin_vel_w=root_vel,
         )
+        # alive is fine but tracking is bad
+        env.extras = {"log": {"Episode_Reward/alive": 0.12}}
         mod = _load_curriculums()
 
         initial_x_max = env.command_manager.get_term("base_velocity").cfg.ranges.lin_vel_x[1]
@@ -227,6 +232,36 @@ class TestLinVelCmdLevelsGating:
 
         assert final_x_max == initial_x_max, (
             "Range should NOT expand when walking envs track poorly"
+        )
+
+    def test_low_alive_blocks_expansion(self):
+        """Even with good tracking, low alive should block expansion."""
+        num_envs = 100
+        vel_cmds = torch.zeros(num_envs, 3)
+        vel_cmds[50:, 0] = 0.5
+
+        root_vel = torch.zeros(num_envs, 3)
+        root_vel[50:, 0] = 0.5  # perfectly tracking
+
+        root_quat = torch.tensor([[0, 0, 0, 1.0]]).expand(num_envs, -1).clone()
+
+        env = _make_vel_curriculum_env(
+            num_envs=num_envs,
+            step=2000,
+            vel_cmds=vel_cmds,
+            root_quat_w=root_quat,
+            root_lin_vel_w=root_vel,
+        )
+        # alive is too low — robot is dying
+        env.extras = {"log": {"Episode_Reward/alive": 0.03}}
+        mod = _load_curriculums()
+
+        initial_x_max = env.command_manager.get_term("base_velocity").cfg.ranges.lin_vel_x[1]
+        mod.lin_vel_cmd_levels(env, list(range(num_envs)))
+        final_x_max = env.command_manager.get_term("base_velocity").cfg.ranges.lin_vel_x[1]
+
+        assert final_x_max == initial_x_max, (
+            "Range should NOT expand when alive reward is below gate"
         )
 
 

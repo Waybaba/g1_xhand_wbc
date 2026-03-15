@@ -154,13 +154,16 @@ def lin_vel_cmd_levels(
     reward_term_name: str = "track_lin_vel_xy",
     ramp_interval: int = 2000,
     vel_cmd_gate: float = 0.1,
+    tracking_threshold: float = 0.7,
+    alive_gate_threshold: float = 0.05,
 ) -> torch.Tensor:
     """Widen linear velocity command range when walking envs track well.
 
-    Expands ``lin_vel_x`` and ``lin_vel_y`` by +/-0.05 m/s when the
-    mean tracking reward *from walking envs only* (vel_cmd > gate)
-    exceeds the threshold.  Standing envs (vel_cmd ~ 0) are excluded
-    so their perfect zero-velocity tracking doesn't inflate the metric.
+    Expands ``lin_vel_x`` and ``lin_vel_y`` by +/-0.05 m/s when **both**
+    conditions are met:
+
+    1. The robot is surviving (alive reward > ``alive_gate_threshold``).
+    2. Walking envs track velocity well (mean tracking > ``tracking_threshold``).
 
     Args:
         env: The RL environment instance.
@@ -168,6 +171,8 @@ def lin_vel_cmd_levels(
         reward_term_name: Reward term whose weight sets the threshold.
         ramp_interval: Check every this many global env steps.
         vel_cmd_gate: Minimum velocity command norm to count as walking.
+        tracking_threshold: Min instantaneous tracking reward to advance.
+        alive_gate_threshold: Min alive reward to allow advancement.
 
     Returns:
         torch.Tensor: Current upper bound of lin_vel_x range.
@@ -177,43 +182,46 @@ def lin_vel_cmd_levels(
     ranges = command_term.cfg.ranges
     limit_ranges = command_term.cfg.limit_ranges
 
-    # Reason: threshold is relative to the raw tracking metric [0, 1]
-    # (not scaled by weight).  0.3 means walking envs must track at
-    # least 30% of the commanded velocity before the range expands.
-    threshold = 0.3
-
     if (
         env.common_step_counter > 0
         and env.common_step_counter % ramp_interval == 0
     ):
-        reward, n_walking = _compute_walking_vel_tracking(
-            env, vel_cmd_gate=vel_cmd_gate
-        )
-        if n_walking > 0 and reward > threshold:
-            delta_command = torch.tensor([-0.05, 0.05], device=env.device)
-            ranges.lin_vel_x = torch.clamp(
-                torch.tensor(ranges.lin_vel_x, device=env.device)
-                + delta_command,
-                limit_ranges.lin_vel_x[0],
-                limit_ranges.lin_vel_x[1],
-            ).tolist()
-            ranges.lin_vel_y = torch.clamp(
-                torch.tensor(ranges.lin_vel_y, device=env.device)
-                + delta_command,
-                limit_ranges.lin_vel_y[0],
-                limit_ranges.lin_vel_y[1],
-            ).tolist()
+        alive = _get_logged_reward(env, "alive")
+        # Reason: don't expand velocity if the robot is dying — it needs
+        # to learn to stay upright first before getting harder commands.
+        if alive >= alive_gate_threshold:
+            reward, n_walking = _compute_walking_vel_tracking(
+                env, vel_cmd_gate=vel_cmd_gate
+            )
+            if n_walking > 0 and reward > tracking_threshold:
+                delta_command = torch.tensor(
+                    [-0.05, 0.05], device=env.device
+                )
+                ranges.lin_vel_x = torch.clamp(
+                    torch.tensor(ranges.lin_vel_x, device=env.device)
+                    + delta_command,
+                    limit_ranges.lin_vel_x[0],
+                    limit_ranges.lin_vel_x[1],
+                ).tolist()
+                ranges.lin_vel_y = torch.clamp(
+                    torch.tensor(ranges.lin_vel_y, device=env.device)
+                    + delta_command,
+                    limit_ranges.lin_vel_y[0],
+                    limit_ranges.lin_vel_y[1],
+                ).tolist()
 
     cur_vel = ranges.lin_vel_x[1]
     if abs(cur_vel - _LAST_PRINTED_VEL) > 0.01:
         _LAST_PRINTED_VEL = cur_vel
+        alive = _get_logged_reward(env, "alive")
         reward, n_walking = _compute_walking_vel_tracking(
             env, vel_cmd_gate=vel_cmd_gate
         )
         print(
             f"[Curriculum] lin_vel expanded: "
             f"x={ranges.lin_vel_x}, y={ranges.lin_vel_y}"
-            f"  walking_track={reward:.4f}  threshold={threshold:.4f}"
+            f"  walking_track={reward:.4f}  threshold={tracking_threshold:.4f}"
+            f"  alive={alive:.4f}  alive_gate={alive_gate_threshold:.4f}"
             f"  n_walking={n_walking}"
         )
 
