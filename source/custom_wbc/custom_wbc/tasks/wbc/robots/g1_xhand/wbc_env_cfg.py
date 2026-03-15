@@ -315,21 +315,8 @@ class WBCRewards(RewardsCfg):
         },
     )
     action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.05)
-    dof_pos_limits = RewTerm(
-        func=mdp.joint_pos_limits,
-        weight=-5.0,
-        params={
-            "asset_cfg": SceneEntityCfg(
-                "robot",
-                joint_names=[
-                    ".*_hip_.*", ".*_knee_joint", ".*_ankle_.*",
-                    "waist_.*", ".*_shoulder_.*", ".*_elbow_joint",
-                    ".*_wrist_.*",
-                ],
-            ),
-        },
-    )
-    energy_penalty = RewTerm(func=mdp.energy, weight=-2e-5)
+    dof_pos_limits = None
+    energy_penalty = None
 
     # -- feet --
     feet_contact = RewTerm(
@@ -343,18 +330,7 @@ class WBCRewards(RewardsCfg):
         },
     )
 
-    # -- contacts --
-    undesired_contacts_penalty = RewTerm(
-        func=mdp.undesired_contacts,
-        weight=-1,
-        params={
-            "threshold": 1,
-            "sensor_cfg": SceneEntityCfg(
-                "contact_forces",
-                body_names=["(?!.*ankle.*|.*_hand_.*).*"],
-            ),
-        },
-    )
+    undesired_contacts_penalty = None
 
     # -- disable stock rewards (replaced above) --
     track_lin_vel_xy_exp = None
@@ -578,12 +554,16 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.curriculum.arm_cmd_levels = CurrTerm(
             func=mdp.arm_cmd_levels,
             params={
-                "step_size": 0.05,
-                "reward_term_name": "track_lin_vel_xy",
+                "step_size": 0.01,
+                "ramp_interval": 2000,
             },
         )
         self.curriculum.lin_vel_cmd_levels = CurrTerm(
             func=mdp.lin_vel_cmd_levels,
+            params={
+                "reward_term_name": "track_lin_vel_xy",
+                "ramp_interval": 2000,
+            },
         )
         self.curriculum.ang_vel_cmd_levels = None
 
