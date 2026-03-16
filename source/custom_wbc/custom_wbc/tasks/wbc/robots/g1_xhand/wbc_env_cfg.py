@@ -214,7 +214,7 @@ class WBCRewards(RewardsCfg):
     alive = RewTerm(func=mdp.is_alive, weight=0.15)
 
     # -- base stability (OpenHomie-aligned, ungated) --
-    upright = RewTerm(func=mdp.upward, weight=-1.5)
+    upright = RewTerm(func=mdp.upward, weight=-2.5)
     base_height = RewTerm(
         func=mdp.base_height_l2,
         weight=-10.0,
