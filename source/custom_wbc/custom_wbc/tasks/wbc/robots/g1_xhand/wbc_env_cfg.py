@@ -576,9 +576,9 @@ class G1WBCEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.curriculum.arm_cmd_levels = CurrTerm(
             func=mdp.arm_cmd_levels,
             params={
-                "advance_size": 0.01,
-                "retreat_size": 0.02,
-                "ramp_interval": 5000,
+                "advance_size": 0.03,
+                "retreat_size": 0.05,
+                "ramp_interval": 3000,
                 "alive_advance_threshold": 0.04,
                 "alive_retreat_threshold": 0.015,
             },
