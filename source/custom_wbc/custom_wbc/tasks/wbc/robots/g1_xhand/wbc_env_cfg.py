@@ -213,8 +213,19 @@ class WBCRewards(RewardsCfg):
     # -- alive (matching locomotion env) --
     alive = RewTerm(func=mdp.is_alive, weight=0.15)
 
-    # -- base stability (OpenHomie-aligned, ungated) --
-    upright = RewTerm(func=mdp.upward, weight=-2.5)
+    # -- base stability --
+    # Reason: strong upright penalty when standing (keep posture),
+    # lighter when walking (allow natural forward lean + arm swing).
+    upright_standing = RewTerm(
+        func=mdp.upward_gated,
+        weight=-2.5,
+        params={"command_name": "base_velocity", "mode": "standing"},
+    )
+    upright_walking = RewTerm(
+        func=mdp.upward_gated,
+        weight=-0.5,
+        params={"command_name": "base_velocity", "mode": "walking"},
+    )
     base_height = RewTerm(
         func=mdp.base_height_l2,
         weight=-10.0,
