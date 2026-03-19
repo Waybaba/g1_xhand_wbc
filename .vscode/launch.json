@@ -19,6 +19,27 @@
       "env": {
         "DISPLAY": ":1"
       }
+    },
+    {
+      "name": "Play Custom-WBC-G1-Play-v0 (load_run=wbc_v1_test)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/rsl_rl/play.py",
+      "args": [
+        "--task",
+        "Custom-WBC-G1-Play-v0",
+        "--num_envs",
+        "16",
+        "--load_run",
+        "wbc_v1_test",
+        "--checkpoint",
+        "model_3900.pt"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "DISPLAY": ":1"
+      }
     }
   ]
 }
