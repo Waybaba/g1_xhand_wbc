@@ -1,7 +1,7 @@
 from isaaclab.utils import configclass
 from isaaclab_rl.rsl_rl import (
-    RslRlMLPModelCfg,
     RslRlOnPolicyRunnerCfg,
+    RslRlPpoActorCriticCfg,
     RslRlPpoAlgorithmCfg,
 )
 
@@ -14,19 +14,15 @@ class G1WBCPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 50000
     save_interval = 100
     experiment_name = "custom_g1_wbc"
-    obs_groups = {"actor": ["policy"], "critic": ["critic"]}
-    actor = RslRlMLPModelCfg(
-        hidden_dims=[512, 256, 128],
+    obs_groups = {"policy": ["policy"], "critic": ["critic"]}
+    policy = RslRlPpoActorCriticCfg(
+        init_noise_std=1.0,
+        noise_std_type="log",
+        actor_obs_normalization=True,
+        critic_obs_normalization=True,
+        actor_hidden_dims=[512, 256, 128],
+        critic_hidden_dims=[512, 256, 128],
         activation="elu",
-        obs_normalization=True,
-        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(
-            init_std=1.0, std_type="log",
-        ),
-    )
-    critic = RslRlMLPModelCfg(
-        hidden_dims=[512, 256, 128],
-        activation="elu",
-        obs_normalization=True,
     )
     clip_actions = 100.0
     algorithm = RslRlPpoAlgorithmCfg(

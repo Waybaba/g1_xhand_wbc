@@ -53,9 +53,17 @@ from isaaclab.envs import (
 from isaaclab.utils.dict import print_dict
 from importlib.metadata import version as pkg_version
 
-from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
+from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
+
+# `handle_deprecated_rsl_rl_cfg` is not available in some IsaacLab versions.
+# Fall back to a no-op so playback remains runnable.
+try:
+    from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg  # type: ignore
+except ImportError:
+    def handle_deprecated_rsl_rl_cfg(agent_cfg, *_args, **_kwargs):
+        return agent_cfg
 
 # Import extensions to set up environment tasks
 import custom_wbc.tasks  # noqa: F401
@@ -65,7 +73,7 @@ from custom_wbc.utils.exporter import attach_onnx_metadata
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
     """Play with RSL-RL agent."""
-    agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
+    agent_cfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, pkg_version("rsl-rl-lib"))
 
@@ -147,6 +155,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
 if __name__ == "__main__":
     # run the main function
-    main()
+    main()  # type: ignore[call-arg]
     # close sim app
     simulation_app.close()

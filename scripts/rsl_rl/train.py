@@ -61,9 +61,17 @@ from isaaclab.utils.dict import print_dict
 from isaaclab.utils.io import dump_yaml
 from importlib.metadata import version as pkg_version
 
-from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
+from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
+
+# `handle_deprecated_rsl_rl_cfg` is not available in some IsaacLab versions.
+# Fall back to a no-op so training remains runnable.
+try:
+    from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg  # type: ignore
+except ImportError:
+    def handle_deprecated_rsl_rl_cfg(agent_cfg, *_args, **_kwargs):
+        return agent_cfg
 
 # Import extensions to set up environment tasks
 import custom_wbc.tasks  # noqa: F401
