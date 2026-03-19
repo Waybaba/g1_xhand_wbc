@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Train Custom-WBC-G1-v0 (num_envs=16)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/rsl_rl/train.py",
+      "args": [
+        "--task",
+        "Custom-WBC-G1-v0",
+        "--num_envs",
+        "16",
+        "--run_name",
+        "wbc_v1_test"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "DISPLAY": ":1"
+      }
+    }
+  ]
+}
+
