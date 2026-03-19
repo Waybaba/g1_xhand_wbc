@@ -19,6 +19,8 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
+# Limit inference steps to avoid long-running headless sessions.
+parser.add_argument("--max_steps", type=int, default=0, help="Max inference steps (0 means unlimited).")
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -54,6 +56,7 @@ from isaaclab.utils.dict import print_dict
 from importlib.metadata import version as pkg_version
 
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
+from isaaclab_rl.rsl_rl.exporter import export_policy_as_onnx
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
@@ -68,6 +71,56 @@ except ImportError:
 # Import extensions to set up environment tasks
 import custom_wbc.tasks  # noqa: F401
 from custom_wbc.utils.exporter import attach_onnx_metadata
+
+
+class ObsPadWrapper:
+    """Pad observation vectors to match a checkpoint's expected input dims.
+
+    This wrapper assumes observations come from RslRlVecEnvWrapper, represented as a TensorDict
+    with top-level keys "policy" and "critic".
+    """
+
+    def __init__(self, env: RslRlVecEnvWrapper, pad_policy: int, pad_critic: int) -> None:
+        self.env = env
+        self.pad_policy = pad_policy
+        self.pad_critic = pad_critic
+
+        # Forward commonly used attributes.
+        self.unwrapped = env.unwrapped
+        self.device = env.device
+        self.num_envs = env.num_envs
+        self.max_episode_length = env.max_episode_length
+        self.num_actions = env.num_actions
+        # Some rsl-rl utilities may rely on the action space definitions.
+        self.action_space = getattr(env, "action_space", None)
+        self.single_action_space = getattr(env, "single_action_space", None)
+
+    def _pad_obs(self, obs):
+        if self.pad_policy > 0 and "policy" in obs.keys():
+            p = obs["policy"]
+            pad = torch.zeros((p.shape[0], self.pad_policy), device=p.device, dtype=p.dtype)
+            obs["policy"] = torch.cat([p, pad], dim=-1)
+        if self.pad_critic > 0 and "critic" in obs.keys():
+            c = obs["critic"]
+            pad = torch.zeros((c.shape[0], self.pad_critic), device=c.device, dtype=c.dtype)
+            obs["critic"] = torch.cat([c, pad], dim=-1)
+        return obs
+
+    def get_observations(self):
+        obs = self.env.get_observations()
+        return self._pad_obs(obs)
+
+    def step(self, actions):
+        obs, rewards, dones, extras = self.env.step(actions)
+        obs = self._pad_obs(obs)
+        return obs, rewards, dones, extras
+
+    def close(self):
+        return self.env.close()
+
+    def __getattr__(self, name: str):
+        # Forward missing attributes/properties (e.g., cfg, action_space, etc.)
+        return getattr(self.env, name)
 
 
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
@@ -109,9 +162,62 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env)
 
+    # Load checkpoint early so we can pad observations before constructing the runner.
+    # This avoids input-dim mismatch when loading weights.
+    ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
+
+    # If checkpoint expects larger observation dims, pad "policy"/"critic" with zeros.
+    pad_policy = 0
+    pad_critic = 0
+    try:
+        desired_actor_in = ckpt["actor_state_dict"]["mlp.0.weight"].shape[1]
+        desired_critic_in = ckpt["critic_state_dict"]["mlp.0.weight"].shape[1]
+        obs0 = env.get_observations()
+        cur_policy_in = int(obs0["policy"].shape[-1])
+        cur_critic_in = int(obs0["critic"].shape[-1])
+        pad_policy = int(desired_actor_in - cur_policy_in)
+        pad_critic = int(desired_critic_in - cur_critic_in)
+    except Exception:
+        pad_policy = 0
+        pad_critic = 0
+
+    if pad_policy > 0 or pad_critic > 0:
+        env = ObsPadWrapper(env, pad_policy=pad_policy, pad_critic=pad_critic)
+
     # load previously trained model
     ppo_runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
-    ppo_runner.load(resume_path)
+
+    # Checkpoint compatibility:
+    # - Some checkpoints store a combined `model_state_dict`.
+    # - Others store separate `actor_state_dict` and `critic_state_dict`.
+    if "model_state_dict" in ckpt:
+        ppo_runner.load(resume_path)
+    else:
+        policy_module = ppo_runner.alg.policy
+        if "actor_state_dict" in ckpt:
+            actor_sd = ckpt["actor_state_dict"]
+            actor_target_keys = set(policy_module.actor.state_dict().keys())
+            actor_mapped_sd = {}
+            for k, v in actor_sd.items():
+                if k.startswith("mlp."):
+                    k2 = k[len("mlp.") :]
+                    if k2 in actor_target_keys:
+                        actor_mapped_sd[k2] = v
+                elif k in actor_target_keys:
+                    actor_mapped_sd[k] = v
+            policy_module.actor.load_state_dict(actor_mapped_sd, strict=False)
+        if "critic_state_dict" in ckpt:
+            critic_sd = ckpt["critic_state_dict"]
+            critic_target_keys = set(policy_module.critic.state_dict().keys())
+            critic_mapped_sd = {}
+            for k, v in critic_sd.items():
+                if k.startswith("mlp."):
+                    k2 = k[len("mlp.") :]
+                    if k2 in critic_target_keys:
+                        critic_mapped_sd[k2] = v
+                elif k in critic_target_keys:
+                    critic_mapped_sd[k] = v
+            policy_module.critic.load_state_dict(critic_mapped_sd, strict=False)
 
     # obtain the trained policy for inference
     policy = ppo_runner.get_inference_policy(device=env.unwrapped.device)
@@ -119,7 +225,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # export policy to onnx/jit
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
 
-    ppo_runner.export_policy_to_onnx(export_model_dir, filename="policy.onnx")
+    export_policy_as_onnx(ppo_runner.alg.policy, export_model_dir, filename="policy.onnx")
     attach_onnx_metadata(env.unwrapped, resume_path, export_model_dir)
 
     # Copy exported ONNX to deployment location
@@ -143,11 +249,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             actions = policy(obs)
             # env stepping
             obs, _, _, _ = env.step(actions)
-        if args_cli.video:
-            timestep += 1
-            # Exit the play loop after recording one video
-            if timestep == args_cli.video_length:
-                break
+        timestep += 1
+        if args_cli.max_steps > 0 and timestep >= args_cli.max_steps:
+            break
+        if args_cli.video and timestep == args_cli.video_length:
+            break
 
     # close the simulator
     env.close()

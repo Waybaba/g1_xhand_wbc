@@ -33,7 +33,9 @@
         "--load_run",
         "wbc_v1_test",
         "--checkpoint",
-        "model_3900.pt"
+        "model_3900.pt",
+        "--max_steps",
+        "5000"
       ],
       "console": "integratedTerminal",
       "justMyCode": false,
